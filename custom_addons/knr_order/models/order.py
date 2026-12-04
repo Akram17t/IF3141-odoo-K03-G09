@@ -1,5 +1,28 @@
+import json
+from datetime import datetime, time, timedelta
+
+import pytz
+
 from odoo import api, fields, models, _
 from odoo.exceptions import UserError, AccessError, ValidationError
+
+
+# Only parent order operations may mutate items; an RPC context cannot forge this token.
+_LINE_EDIT_TOKEN = object()
+ORDER_STATES = [
+    ("received", "Diterima"), ("capacity", "Kapasitas Dikonfirmasi"),
+    ("produced", "Diproduksi"), ("sent", "Dikirim"), ("done", "Selesai"),
+]
+
+
+def _service_date_domain(service_date, timezone):
+    if not service_date:
+        return [("id", "=", 0)]
+    day = fields.Date.to_date(service_date)
+    zone = pytz.timezone(timezone or "UTC")
+    start = zone.localize(datetime.combine(day, time.min)).astimezone(pytz.UTC).replace(tzinfo=None)
+    end = zone.localize(datetime.combine(day + timedelta(days=1), time.min)).astimezone(pytz.UTC).replace(tzinfo=None)
+    return [("service_datetime", ">=", start), ("service_datetime", "<", end)]
 
 
 class KnrOrder(models.Model):
@@ -22,31 +45,59 @@ class KnrOrder(models.Model):
     manual_shipping_reason = fields.Char(string="Alasan Penyesuaian Ongkir")
     special_notes = fields.Text(string="Catatan Khusus")
     temporary_form_no = fields.Char(string="Nomor Formulir Sementara", copy=False)
-    received_at = fields.Datetime(string="Waktu Penerimaan", default=fields.Datetime.now, readonly=True)
-    recorder_id = fields.Many2one("res.users", string="Pencatat", default=lambda self: self.env.user, readonly=True)
-    state = fields.Selection([
-        ("received", "Diterima"), ("capacity", "Kapasitas Dikonfirmasi"),
-        ("produced", "Diproduksi"), ("sent", "Dikirim"),
-        ("done", "Selesai"), ("cancel", "Dibatalkan")], default="received", required=True, tracking=True)
+    received_at = fields.Datetime(string="Waktu Penerimaan", default=fields.Datetime.now, readonly=True, copy=False)
+    recorder_id = fields.Many2one("res.users", string="Pencatat", default=lambda self: self.env.user, readonly=True, copy=False)
+    state = fields.Selection(ORDER_STATES + [("cancel", "Dibatalkan")], default="received", required=True, tracking=True, copy=False)
     subtotal = fields.Monetary(compute="_compute_amounts", store=True)
     total = fields.Monetary(compute="_compute_amounts", store=True)
     currency_id = fields.Many2one("res.currency", default=lambda self: self.env.company.currency_id)
     capacity_ids = fields.One2many("knr.capacity", "order_id", string="Konfirmasi Kapasitas")
     history_ids = fields.One2many("knr.order.history", "order_id", string="Riwayat Perubahan")
-    cancellation_reason = fields.Text(string="Alasan Pembatalan", tracking=True)
-    delivery_datetime = fields.Datetime(string="Waktu Dikirim")
-    completion_datetime = fields.Datetime(string="Waktu Selesai")
-    reconciliation_state = fields.Selection([("pending", "Belum Dicocokkan"), ("matched", "Sesuai"), ("difference", "Selisih")], default="pending", string="Pencocokan Pembayaran", tracking=True)
+    cancellation_reason = fields.Text(string="Alasan Pembatalan", tracking=True, copy=False)
+    delivery_datetime = fields.Datetime(string="Waktu Dikirim", readonly=True, copy=False)
+    completion_datetime = fields.Datetime(string="Waktu Selesai", readonly=True, copy=False)
+    reconciliation_ids = fields.One2many("knr.reconciliation", "order_id", copy=False)
+    reconciliation_state = fields.Selection([("pending", "Belum Dicocokkan"), ("matched", "Sesuai"), ("difference", "Selisih")], compute="_compute_reconciliation_state", store=True, string="Pencocokan Pembayaran", tracking=True)
+    opportunity_id = fields.Many2one("knr.opportunity", string="Asal Peluang", copy=False, readonly=True)
+
+    _sql_constraints = [("opportunity_unique", "unique(opportunity_id)", "Peluang ini sudah memiliki pesanan.")]
+
+    @api.depends("reconciliation_ids.result")
+    def _compute_reconciliation_state(self):
+        for order in self:
+            order.reconciliation_state = order.reconciliation_ids[:1].result or "pending"
+
+    def _is_order_operator(self):
+        return self.env.user.has_group("knr_order.group_knr_controller") or self.env.user.has_group("knr_order.group_knr_deputy")
 
     @api.model_create_multi
     def create(self, vals_list):
+        if not self._is_order_operator():
+            raise AccessError(_("Hanya Controller atau Petugas Pengganti yang dapat mencatat pesanan."))
+        defaults = self.default_get(["opportunity_id", "client_id"])
         for vals in vals_list:
+            for key, value in defaults.items():
+                vals.setdefault(key, value)
+            if vals.get("state", "received") != "received" or any(vals.get(key) for key in ("delivery_datetime", "completion_datetime", "capacity_ids", "history_ids", "reconciliation_ids", "cancellation_reason")):
+                raise UserError(_("Pesanan baru harus dimulai dari Diterima tanpa data operasional lama."))
+            if vals.get("reconciliation_state", "pending") != "pending":
+                raise UserError(_("Pesanan baru belum dicocokkan."))
+            if any(key in vals for key in ("manual_shipping", "manual_shipping_amount", "manual_shipping_reason")) and not (self.env.user.has_group("knr_order.group_knr_admin") or self.env.user.has_group("knr_order.group_knr_authorized")):
+                if vals.get("manual_shipping") or vals.get("manual_shipping_amount") or vals.get("manual_shipping_reason"):
+                    raise AccessError(_("Anda tidak berwenang menyesuaikan ongkos kirim."))
+            if vals.get("opportunity_id"):
+                opportunity = self.env["knr.opportunity"].browse(vals["opportunity_id"])
+                if opportunity.stage != "agreed" or opportunity.client_id.id != vals.get("client_id"):
+                    raise UserError(_("Peluang harus Disepakati dan menggunakan klien yang sama."))
+                if opportunity.order_id:
+                    raise UserError(_("Peluang ini sudah memiliki pesanan."))
+            vals.update(state="received", received_at=fields.Datetime.now(), recorder_id=self.env.uid)
             if vals.get("name", "New") == "New":
                 vals["name"] = self.env["ir.sequence"].next_by_code("knr.order") or "New"
-        records = super().create(vals_list)
+        records = super(KnrOrder, self.with_context(knr_line_edit=_LINE_EDIT_TOKEN)).create(vals_list).with_env(self.env)
         for rec in records:
             rec._create_capacity_rows()
-            rec.message_post(body=_("Pesanan dibuat dengan status Diterima."))
+            rec._notify_event("new", _("Pesanan dibuat dengan status Diterima."))
         return records
 
     def _create_capacity_rows(self):
@@ -59,14 +110,14 @@ class KnrOrder(models.Model):
                 if capacity.department not in departments:
                     capacity.sudo().unlink()
                 elif reset:
-                    capacity.sudo().with_context(knr_capacity_action=True).write({"decision": "pending", "reason": False, "confirmed_by": False, "confirmed_at": False})
+                    capacity.sudo()._reset_decision()
             for dept in departments:
                 if not order.capacity_ids.filtered(lambda c: c.department == dept):
                     self.env["knr.capacity"].sudo().create({"order_id": order.id, "department": dept})
 
     @api.depends("line_ids.subtotal", "distance_km", "client_id.partnership", "manual_shipping", "manual_shipping_amount")
     def _compute_amounts(self):
-        config = self.env["knr.shipping.config"].search([("active", "=", True)], limit=1, order="id desc")
+        config = self.env["knr.shipping.config"].sudo().search([("active", "=", True)], limit=1, order="id desc")
         for order in self:
             order.subtotal = sum(order.line_ids.mapped("subtotal"))
             if order.manual_shipping:
@@ -103,64 +154,105 @@ class KnrOrder(models.Model):
                     raise ValidationError(_("Nomor formulir sementara sudah pernah digunakan."))
 
     def write(self, vals):
-        if "state" in vals and not self.env.context.get("knr_state_transition"):
-            raise UserError(_("Status pesanan hanya dapat diubah melalui tombol proses yang sesuai."))
+        protected = {"state", "reconciliation_state", "reconciliation_ids", "capacity_ids", "history_ids", "received_at", "recorder_id", "delivery_datetime", "completion_datetime", "opportunity_id", "name", "subtotal", "shipping_fee", "shipping_basis", "total"}
+        if protected.intersection(vals):
+            raise UserError(_("Data proses hanya dapat diubah melalui tindakan yang sesuai."))
         shipping_fields = {"manual_shipping", "manual_shipping_amount", "manual_shipping_reason"}
+        tracked = {"client_id", "line_ids", "service_datetime", "delivery_address", "distance_km", "special_notes", "temporary_form_no", "currency_id"}
+        business_fields = tracked | shipping_fields | {"change_reason", "cancellation_reason"}
+        if business_fields.intersection(vals) and any(order.state in ("done", "cancel") for order in self):
+            raise UserError(_("Pesanan selesai atau dibatalkan tidak dapat diubah."))
         if shipping_fields.intersection(vals) and not (self.env.user.has_group("knr_order.group_knr_admin") or self.env.user.has_group("knr_order.group_knr_authorized")):
             raise AccessError(_("Anda tidak berwenang menyesuaikan ongkos kirim."))
-        if self.env.user.has_group("knr_order.group_knr_authorized") and not self.env.user.has_group("knr_order.group_knr_controller") and set(vals) - shipping_fields:
-            raise AccessError(_("Pengguna Berwenang hanya dapat menyesuaikan ongkos kirim."))
-        if self.env.user.has_group("knr_order.group_knr_admin") and not self.env.user.has_group("knr_order.group_knr_controller") and set(vals) - shipping_fields:
-            raise AccessError(_("Kepala Administrasi hanya dapat mengubah informasi ongkos kirim pada pesanan."))
-        tracked = {"client_id", "line_ids", "service_datetime", "delivery_address", "distance_km", "special_notes"}
-        if tracked.intersection(vals) and not self.env.user.has_group("knr_order.group_knr_controller"):
+        if (tracked | {"change_reason", "cancellation_reason"}).intersection(vals) and not self._is_order_operator():
             raise AccessError(_("Hanya Controller atau Petugas Pengganti yang dapat mengubah rincian pesanan."))
-        if tracked.intersection(vals):
+        if (tracked | shipping_fields).intersection(vals):
             for order in self:
-                if order.state in ("done", "cancel"):
-                    raise UserError(_("Pesanan selesai atau dibatalkan tidak dapat diubah."))
-                if not vals.get("change_reason"):
+                if tracked.intersection(vals) and not (vals.get("change_reason") or "").strip():
                     raise UserError(_("Alasan perubahan pesanan wajib diisi."))
+                if shipping_fields.intersection(vals) and not (vals.get("manual_shipping_reason", order.manual_shipping_reason) or "").strip():
+                    raise UserError(_("Alasan penyesuaian ongkos kirim wajib diisi."))
                 old_state = order.state
-                old_values = {key: order[key] for key in tracked if key in order._fields and key != "line_ids"}
-                result = super(KnrOrder, order).write(vals)
-                reason = vals.get("change_reason") or "Perubahan rincian pesanan"
-                self.env["knr.order.history"].sudo().create({"order_id": order.id, "description": reason, "changed_by": self.env.user.id, "old_summary": str(old_values), "new_summary": str({k: vals.get(k) for k in vals if k in tracked})})
-                order.write({"change_reason": False})
-                if "line_ids" in vals:
+                snapshot_fields = (tracked | shipping_fields).intersection(vals)
+                if shipping_fields.intersection(vals):
+                    snapshot_fields |= {"shipping_fee"}
+                old_values = order._snapshot(snapshot_fields)
+                old_departments = set(order.line_ids.mapped("department"))
+                super(KnrOrder, order.with_context(knr_line_edit=_LINE_EDIT_TOKEN)).write(vals)
+                reason = vals.get("change_reason") or vals.get("manual_shipping_reason") or order.manual_shipping_reason
+                new_values = order._snapshot(snapshot_fields)
+                self.env["knr.order.history"].sudo().create({"order_id": order.id, "description": reason, "changed_by": self.env.uid, "old_summary": old_values, "new_summary": new_values})
+                super(KnrOrder, order).write({"change_reason": False})
+                if {"line_ids", "service_datetime"}.intersection(vals):
+                    if old_state in ("capacity", "produced", "sent"):
+                        order._set_state("received", {"delivery_datetime": False, "completion_datetime": False})
                     order._sync_capacity_rows(reset=True)
-                if old_state in ("capacity", "produced", "sent") and ("line_ids" in vals or "service_datetime" in vals):
-                    order._set_state("received")
-                    order._sync_capacity_rows(reset=True)
-                order.message_post(body=_("Rincian pesanan diperbarui. %s") % reason)
+                delivery_changed = old_state in ("capacity", "produced", "sent") and bool({"delivery_address", "service_datetime"}.intersection(vals))
+                order._notify_event("changed", _("Rincian pesanan diperbarui: %s\nNilai lama: %s\nNilai baru: %s") % (reason, old_values, new_values), delivery_changed=delivery_changed, departments=old_departments | set(order.line_ids.mapped("department")))
             return True
         return super().write(vals)
 
+    def _snapshot(self, field_names):
+        self.ensure_one()
+        values = {}
+        for key in sorted(field_names):
+            if key == "line_ids":
+                values[key] = [{"product": line.product_id.display_name, "product_id": line.product_id.id, "quantity": line.quantity, "unit_price": line.unit_price} for line in self.line_ids]
+            else:
+                value = self[key]
+                values[key] = value.display_name if self._fields[key].type == "many2one" else value
+        return json.dumps(values, ensure_ascii=False, default=str)
+
+    def _notify_event(self, event, summary, delivery_changed=False, departments=None):
+        self.ensure_one()
+        groups = ["controller", "deputy"] if event == "rejected" else ["cake"]
+        if event != "rejected":
+            groups += sorted(departments if departments is not None else set(self.line_ids.mapped("department")))
+        if delivery_changed:
+            groups.append("delivery")
+        users = self.env["res.users"].sudo().browse()
+        for group in groups:
+            users |= self.env.ref("knr_order.group_knr_" + group).sudo().users
+        partners = users.filtered(lambda user: user.active and not user.share).mapped("partner_id")
+        return self.with_context(knr_internal_notification=True).message_post(body="%s: %s" % (self.name, summary), partner_ids=partners.ids, message_type="notification", subtype_xmlid="mail.mt_note")
+
+    def _notify_get_recipients(self, message, msg_vals, **kwargs):
+        recipients = super()._notify_get_recipients(message, msg_vals, **kwargs)
+        if self.env.context.get("knr_internal_notification"):
+            for recipient in recipients:
+                recipient["notif"] = "inbox"
+        return recipients
+
     def _set_state(self, new_state, extra_vals=None):
         for order in self:
+            transitions = {"received": {"capacity", "cancel"}, "capacity": {"received", "produced", "cancel"}, "produced": {"received", "sent", "cancel"}, "sent": {"received", "done", "cancel"}}
+            if new_state not in transitions.get(order.state, set()):
+                raise UserError(_("Perpindahan status pesanan tidak diizinkan."))
             vals = dict(extra_vals or {})
             vals["state"] = new_state
-            order.with_context(knr_state_transition=True).write(vals)
+            super(KnrOrder, order).write(vals)
 
     def _update_capacity_state(self):
         for order in self:
-            if order.capacity_ids and all(c.decision == "yes" for c in order.capacity_ids):
+            if order.state == "received" and order.capacity_ids and all(c.decision == "yes" for c in order.capacity_ids):
                 order._set_state("capacity")
 
     def action_reset_capacity(self):
-        if not self.env.user.has_group("knr_order.group_knr_controller"):
+        if not self._is_order_operator():
             raise AccessError(_("Hanya Controller yang dapat meminta konfirmasi ulang."))
         for order in self:
             if order.state != "received":
                 raise UserError(_("Konfirmasi ulang hanya dapat diminta saat status Diterima."))
             order._sync_capacity_rows(reset=True)
-            order.message_post(body=_("Konfirmasi kapasitas diminta ulang oleh %s.") % self.env.user.name)
+            order._notify_event("changed", _("Konfirmasi kapasitas diminta ulang oleh %s.") % self.env.user.name)
 
     def action_start_production(self):
         for order in self:
             if not self.env.user.has_group("knr_order.group_knr_bakery") and not self.env.user.has_group("knr_order.group_knr_kitchen"):
                 raise AccessError(_("Hanya bagian produksi yang dapat memperbarui status produksi."))
-            if order.state != "capacity" or any(c.decision != "yes" for c in order.capacity_ids):
+            if not any((c.department == "bakery" and self.env.user.has_group("knr_order.group_knr_bakery")) or (c.department == "kitchen" and self.env.user.has_group("knr_order.group_knr_kitchen")) for c in order.capacity_ids):
+                raise AccessError(_("Pesanan ini bukan tanggung jawab bagian produksi Anda."))
+            if order.state != "capacity" or not order.capacity_ids or any(c.decision != "yes" for c in order.capacity_ids):
                 raise UserError(_("Pesanan belum memiliki konfirmasi kapasitas lengkap."))
             order._set_state("produced")
 
@@ -182,14 +274,14 @@ class KnrOrder(models.Model):
 
     def action_cancel_order(self):
         for order in self:
-            if not self.env.user.has_group("knr_order.group_knr_controller"):
+            if not self._is_order_operator():
                 raise AccessError(_("Hanya Controller atau Petugas Pengganti yang dapat membatalkan pesanan."))
             if order.state in ("done", "cancel"):
                 raise UserError(_("Pesanan selesai atau dibatalkan tidak dapat dibatalkan kembali."))
-            if not order.cancellation_reason:
+            if not (order.cancellation_reason or "").strip():
                 raise UserError(_("Alasan pembatalan wajib diisi."))
             order._set_state("cancel")
-            order.message_post(body=_("Pesanan dibatalkan. Alasan: %s") % order.cancellation_reason)
+            order._notify_event("cancel", _("Pesanan dibatalkan oleh %s. Alasan: %s") % (self.env.user.name, order.cancellation_reason))
 
     def action_create_reconciliation(self):
         self.ensure_one()
@@ -204,19 +296,29 @@ class KnrOrder(models.Model):
 
     def action_copy_order(self):
         self.ensure_one()
-        if not self.env.user.has_group("knr_order.group_knr_controller"):
+        if not self._is_order_operator():
             raise AccessError(_("Hanya Controller atau Petugas Pengganti yang dapat menyalin pesanan."))
-        vals = self.copy_data({"state": "received", "name": "New", "temporary_form_no": False, "capacity_ids": [(5, 0, 0)], "history_ids": [(5, 0, 0)]})[0]
-        new_order = self.create(vals)
+        new_order = self.copy()
         return {"type": "ir.actions.act_window", "res_model": "knr.order", "view_mode": "form", "res_id": new_order.id}
+
+    def copy(self, default=None):
+        values = dict(default or {})
+        values.update(state="received", name="New", opportunity_id=False, temporary_form_no=False,
+                      cancellation_reason=False, delivery_datetime=False, completion_datetime=False,
+                      capacity_ids=[], history_ids=[], reconciliation_ids=[], reconciliation_state="pending",
+                      manual_shipping=False, manual_shipping_amount=0, manual_shipping_reason=False, change_reason=False)
+        return super().copy(values)
 
     def action_set_manual_shipping(self):
         if not (self.env.user.has_group("knr_order.group_knr_admin") or self.env.user.has_group("knr_order.group_knr_authorized")):
             raise AccessError(_("Penyesuaian ongkos kirim hanya untuk pengguna berwenang."))
         for order in self:
+            if order.state in ("done", "cancel"):
+                raise UserError(_("Pesanan selesai atau dibatalkan tidak dapat diubah."))
             if not order.manual_shipping_reason:
                 raise UserError(_("Alasan penyesuaian ongkos kirim wajib diisi."))
-            order.message_post(body=_("Ongkos kirim disesuaikan manual. Alasan: %s") % order.manual_shipping_reason)
+            # The write path records the actual old/new amounts, even without this button.
+            order.message_post(body=_("Penyesuaian ongkos kirim tercatat pada riwayat. Alasan: %s") % order.manual_shipping_reason)
 
 
 class KnrOrderLine(models.Model):
@@ -231,6 +333,25 @@ class KnrOrderLine(models.Model):
     subtotal = fields.Monetary(compute="_compute_subtotal", store=True)
     department = fields.Selection(related="product_id.department", store=True)
     currency_id = fields.Many2one(related="order_id.currency_id", store=True)
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        self._check_parent_edit()
+        return super().create(vals_list)
+
+    def write(self, vals):
+        self._check_parent_edit()
+        if "order_id" in vals and any(line.order_id.id != vals["order_id"] for line in self):
+            raise UserError(_("Item tidak dapat dipindahkan antar pesanan."))
+        return super().write(vals)
+
+    def unlink(self):
+        self._check_parent_edit()
+        return super().unlink()
+
+    def _check_parent_edit(self):
+        if self.env.context.get("knr_line_edit") is not _LINE_EDIT_TOKEN:
+            raise UserError(_("Ubah item melalui form pesanan beserta alasan perubahan."))
 
     @api.onchange("product_id")
     def _onchange_product_id(self):
@@ -256,39 +377,52 @@ class KnrCapacity(models.Model):
     _order = "id"
 
     order_id = fields.Many2one("knr.order", required=True, ondelete="cascade")
+    order_state = fields.Selection(related="order_id.state")
     department = fields.Selection([("bakery", "Bakery"), ("kitchen", "Dapur Saji")], required=True, tracking=True)
     decision = fields.Selection([("pending", "Menunggu"), ("yes", "Sanggup"), ("no", "Tidak Sanggup")], default="pending", required=True, tracking=True)
     reason = fields.Text(string="Alasan jika tidak sanggup")
     confirmed_by = fields.Many2one("res.users", readonly=True)
     confirmed_at = fields.Datetime(readonly=True)
 
+    @api.model_create_multi
+    def create(self, vals_list):
+        if not self.env.su:
+            raise AccessError(_("Konfirmasi kapasitas dibuat otomatis dari pesanan."))
+        return super().create(vals_list)
+
     def write(self, vals):
-        protected = {"decision", "reason", "confirmed_by", "confirmed_at"}
-        if protected.intersection(vals) and not self.env.context.get("knr_capacity_action"):
+        protected = {"decision", "confirmed_by", "confirmed_at", "order_id", "department"}
+        if protected.intersection(vals):
             raise UserError(_("Keputusan kapasitas hanya dapat diubah melalui tombol Sanggup/Tidak Sanggup."))
+        if "reason" in vals:
+            self._check_department_access()
         return super().write(vals)
+
+    def _reset_decision(self):
+        super(KnrCapacity, self).write({"decision": "pending", "reason": False, "confirmed_by": False, "confirmed_at": False})
 
     def action_confirm_yes(self):
         self._check_department_access()
         for rec in self:
-            rec.with_context(knr_capacity_action=True).write({"decision": "yes", "confirmed_by": self.env.user.id, "confirmed_at": fields.Datetime.now(), "reason": False})
+            super(KnrCapacity, rec).write({"decision": "yes", "confirmed_by": self.env.uid, "confirmed_at": fields.Datetime.now(), "reason": False})
             rec.order_id.message_post(body=_("%s menyatakan SANGGUP untuk pesanan %s.") % (dict(rec._fields["department"].selection).get(rec.department), rec.order_id.name))
             rec.order_id._update_capacity_state()
 
     def action_confirm_no(self):
         self._check_department_access()
         for rec in self:
-            if not rec.reason:
+            if not (rec.reason or "").strip():
                 raise UserError(_("Alasan ketidaksanggupan wajib diisi."))
-            rec.with_context(knr_capacity_action=True).write({"decision": "no", "confirmed_by": self.env.user.id, "confirmed_at": fields.Datetime.now()})
-            rec.order_id._set_state("received")
-            rec.order_id.message_post(body=_("Kapasitas %s tidak sanggup: %s") % (rec.department, rec.reason))
+            super(KnrCapacity, rec).write({"decision": "no", "confirmed_by": self.env.uid, "confirmed_at": fields.Datetime.now()})
+            rec.order_id._notify_event("rejected", _("Kapasitas %s tidak sanggup: %s") % (rec.department, rec.reason))
 
     def _check_department_access(self):
         for rec in self:
             allowed = (rec.department == "bakery" and self.env.user.has_group("knr_order.group_knr_bakery")) or (rec.department == "kitchen" and self.env.user.has_group("knr_order.group_knr_kitchen"))
             if not allowed:
                 raise AccessError(_("Anda tidak berwenang mengonfirmasi kapasitas bagian ini."))
+            if rec.order_id.state != "received" or rec.decision != "pending":
+                raise UserError(_("Konfirmasi hanya dapat dilakukan saat pesanan Diterima dan keputusan Menunggu."))
 
 
 class KnrOrderHistory(models.Model):
@@ -310,22 +444,35 @@ class KnrProductionReport(models.Model):
 
     service_date = fields.Date(default=fields.Date.context_today, required=True)
     department = fields.Selection([("bakery", "Bakery"), ("kitchen", "Dapur Saji")], required=True)
+    state = fields.Selection(ORDER_STATES, string="Status Pesanan")
     order_ids = fields.Many2many("knr.order", compute="_compute_orders")
     line_ids = fields.Many2many("knr.order.line", compute="_compute_lines")
 
-    @api.depends("service_date", "department")
+    @api.depends("service_date", "department", "state")
+    @api.depends_context("tz")
     def _compute_orders(self):
         for rec in self:
-            start = fields.Datetime.to_datetime(rec.service_date)
-            end = fields.Datetime.add(start, days=1)
-            rec.order_ids = self.env["knr.order"].search([("service_datetime", ">=", start), ("service_datetime", "<", end), ("state", "not in", ["cancel", "done"]), ("line_ids.department", "=", rec.department)])
+            domain = _service_date_domain(rec.service_date, self.env.context.get("tz") or self.env.user.tz)
+            domain += [("state", "=", rec.state)] if rec.state else [("state", "!=", "cancel")]
+            rec.order_ids = self.env["knr.order"].search(domain + [("line_ids.department", "=", rec.department)])
 
-    @api.depends("service_date", "department")
+    @api.depends("order_ids", "department")
     def _compute_lines(self):
         for rec in self:
-            start = fields.Datetime.to_datetime(rec.service_date)
-            end = fields.Datetime.add(start, days=1)
-            rec.line_ids = self.env["knr.order.line"].search([("order_id.service_datetime", ">=", start), ("order_id.service_datetime", "<", end), ("order_id.state", "not in", ["cancel", "done"]), ("department", "=", rec.department)])
+            rec.line_ids = rec.order_ids.line_ids.filtered(lambda line: line.department == rec.department)
+
+    def _get_product_totals(self):
+        self.ensure_one()
+        totals = {}
+        for line in self.line_ids:
+            product = line.product_id
+            if product.id not in totals:
+                totals[product.id] = {"name": product.display_name, "uom": product.uom, "quantity": 0}
+            totals[product.id]["quantity"] += line.quantity
+        return sorted(totals.values(), key=lambda row: row["name"])
+
+    def action_print(self):
+        return self.env.ref("knr_order.action_report_production").report_action(self)
 
 
 class KnrDeliveryReport(models.Model):
@@ -333,11 +480,16 @@ class KnrDeliveryReport(models.Model):
     _description = "Jadwal Pengiriman per Tanggal"
 
     service_date = fields.Date(default=fields.Date.context_today, required=True)
+    state = fields.Selection(ORDER_STATES, string="Status Pesanan")
     order_ids = fields.Many2many("knr.order", compute="_compute_orders")
 
-    @api.depends("service_date")
+    @api.depends("service_date", "state")
+    @api.depends_context("tz")
     def _compute_orders(self):
         for rec in self:
-            start = fields.Datetime.to_datetime(rec.service_date)
-            end = fields.Datetime.add(start, days=1)
-            rec.order_ids = self.env["knr.order"].search([("service_datetime", ">=", start), ("service_datetime", "<", end), ("state", "not in", ["cancel", "done"])], order="service_datetime asc")
+            domain = _service_date_domain(rec.service_date, self.env.context.get("tz") or self.env.user.tz)
+            domain += [("state", "=", rec.state)] if rec.state else [("state", "!=", "cancel")]
+            rec.order_ids = self.env["knr.order"].search(domain, order="service_datetime asc")
+
+    def action_print(self):
+        return self.env.ref("knr_order.action_report_delivery").report_action(self)

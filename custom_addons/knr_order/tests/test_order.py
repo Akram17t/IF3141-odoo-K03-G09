@@ -14,7 +14,7 @@ class TestKnrOrder(TransactionCase):
             "name": "Snack Box Uji", "category": "snack", "uom": "box",
             "price": 25000, "department": "bakery",
         })
-        cls.env.user.write({"groups_id": [(4, cls.env.ref("knr_order.group_knr_bakery").id)]})
+        cls.env.user.write({"groups_id": [(4, cls.env.ref("knr_order.group_knr_bakery").id), (4, cls.env.ref("knr_order.group_knr_controller").id)]})
         cls.order = cls.env["knr.order"].create({
             "client_id": cls.client.id,
             "service_datetime": "2026-12-01 03:00:00",

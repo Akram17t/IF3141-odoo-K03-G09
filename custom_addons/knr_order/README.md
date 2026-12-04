@@ -7,9 +7,9 @@ Addon Odoo 17 untuk mendukung proses PB-04 Pemesanan dan Pengiriman Catering/Sna
 1. **Daftar Pesanan / Form Pesanan** — nomor unik, klien, item, kuantitas, jadwal, alamat, jarak, catatan, total dan ongkos kirim.
 2. **Detail & Riwayat Pesanan** — chatter, riwayat perubahan, riwayat kapasitas, status pemenuhan, dan catatan pengiriman.
 3. **Konfirmasi Kapasitas** — Kepala Bakery dan Kepala Dapur Saji mencatat Sanggup/Tidak Sanggup beserta alasan. Status Kapasitas Dikonfirmasi hanya tercapai jika seluruh departemen yang dibutuhkan menyatakan sanggup.
-4. **Kebutuhan Produksi per Tanggal** — filter tanggal dan departemen serta rincian produk/jumlah yang perlu dipenuhi.
-5. **Jadwal Pengiriman per Tanggal** — daftar pesanan berdasarkan waktu layanan dan alamat tujuan.
-6. **CRM & Peluang** — tahap Baru, Ditawarkan, Disepakati, Batal, catatan interaksi, nilai perkiraan, dan tindak lanjut.
+4. **Kebutuhan Produksi per Tanggal** — filter tanggal lokal, departemen, dan status; cetak PDF memuat total per produk dan rincian pesanan.
+5. **Jadwal Pengiriman per Tanggal** — filter tanggal lokal dan status, daftar terurut berdasarkan jam layanan, serta cetak PDF.
+6. **CRM & Peluang** — tahap Baru, Ditawarkan, Disepakati, Batal, aktivitas pengingat otomatis, dan kelanjutan pesanan oleh Controller/Pengganti.
 7. **Master Data & Administrasi** — klien, produk/paket, ketentuan ongkos kirim, dan pengguna/hak akses.
 8. **Rekap Pencocokan POS CSA** — menyimpan hasil pencocokan manual Sesuai/Selisih. Tidak ada integrasi atau pemrosesan pembayaran.
 
@@ -36,7 +36,7 @@ Akun dibuat satu per satu melalui Odoo setelah modul KNR terpasang:
 
 1. Login sebagai `admin`, lalu buka **Pengelolaan Pesanan KNR → Master Data & Administrasi → Pengguna dan Hak Akses**.
 2. Buat pengguna, isi nama dan login/email, lalu pilih tipe **Internal User**.
-3. Pada tab **Access Rights**, pilih grup di kategori **Kedai Nyonya Rumah** sesuai matriks role di bawah. Controller dan Petugas Pengganti memakai grup yang sama.
+3. Pada tab **Access Rights**, pilih grup di kategori **Kedai Nyonya Rumah** sesuai matriks role di bawah. Controller dan Petugas Pengganti mempunyai grup terpisah. Pengganti tidak diberi grup Controller agar tidak memperoleh akses ubah data klien.
 4. Simpan, lalu gunakan **Action → Change Password** untuk menetapkan password. Ulangi untuk akun berikutnya.
 
 Jika akun Kepala Administrasi juga bertugas mengelola pengguna, berikan hak **Administration → Access Rights** bawaan Odoo melalui akun `admin`.
@@ -45,7 +45,8 @@ Jika akun Kepala Administrasi juga bertugas mengelola pengguna, berikan hak **Ad
 
 ## Matriks role
 
-- Kepala Controller / Petugas Pengganti: membuat/mengubah/membatalkan pesanan, melihat klien dan riwayat, meminta konfirmasi kapasitas ulang.
+- Kepala Controller: mengelola klien, membuat/mengubah/membatalkan pesanan, meminta konfirmasi ulang, serta melanjutkan peluang yang disepakati menjadi pesanan.
+- Petugas Pengganti: penerimaan/perubahan/pembatalan/penyalinan pesanan dan kelanjutan peluang; data klien, produk, dan peluang hanya dapat dibaca. Tidak dapat mengelola akun atau data utama.
 - Kepala Administrasi: mengelola master data, tarif ongkir, akun/hak akses, dan pencocokan POS CSA.
 - Kepala Cake Shop: melihat rincian dan kapasitas pesanan.
 - Kepala Bakery / Kepala Dapur Saji: mengonfirmasi kapasitas departemennya dan memperbarui status produksi.
@@ -64,10 +65,36 @@ Jika akun Kepala Administrasi juga bertugas mengelola pengguna, berikan hak **Ad
 ## Catatan ruang lingkup
 
 - Resep, data kepegawaian, inventaris, akuntansi, pembayaran dan optimasi rute tidak dibuat.
-- Komunikasi pelanggan tetap dapat dilakukan melalui WhatsApp; pemberitahuan internal dicatat melalui chatter pesanan.
+- Komunikasi pelanggan tetap dapat dilakukan melalui WhatsApp. Pemberitahuan peristiwa pesanan masuk ke Inbox Odoo penerima dan tercatat pada chatter, terhubung ke pesanan.
 - Pembayaran tetap diperiksa manual di POS CSA. Modul hanya menyimpan hasil pencocokan.
 - Nilai ongkos kirim manual memerlukan grup Kepala Administrasi atau Pengguna Berwenang dan alasan penyesuaian.
 - Perubahan produk/jumlah/waktu setelah kapasitas dikonfirmasi mengembalikan pesanan ke Diterima dan meminta konfirmasi ulang.
+- Pesanan Selesai/Dibatalkan mengunci rincian, item, dan ongkir. Pencocokan pembayaran tetap dapat dicatat Kepala Administrasi.
+- Penyalinan membuat nomor, pencatat, waktu penerimaan, dan konfirmasi baru; riwayat, pencocokan, pengiriman, pembatalan, hubungan peluang, dan ongkir manual lama dibersihkan.
+
+## Pengujian dan upgrade
+
+Jalankan pengujian pada database terpisah:
+
+```bash
+docker compose up -d db
+docker compose run --rm --no-deps web odoo -d knr_test -i knr_order --test-enable --test-tags /knr_order --stop-after-init --without-demo=all
+```
+
+Untuk pengujian ulang pada database tersebut, gunakan `-u knr_order`. Tiga tes bawaan mencakup penomoran dan status awal pesanan, prasyarat kapasitas sebelum produksi, serta larangan mengubah status secara langsung.
+
+Pada database demo yang sudah ada, jalankan upgrade modul sesuai petunjuk instalasi, lalu tetapkan ulang akun pengganti ke grup **Petugas Pengganti** dan lepaskan grup **Kepala Controller**. Grup lama tetap menjadi Controller agar akses akun yang sudah ada tidak diubah otomatis.
+
+### Penerima pemberitahuan
+
+| Peristiwa | Penerima |
+|---|---|
+| Pesanan baru, revisi, pembatalan | Cake Shop dan bagian produksi terkait |
+| Produk/bagian produksi berubah | Cake Shop, bagian produksi lama dan baru |
+| Kapasitas ditolak | Controller dan Petugas Pengganti |
+| Alamat/waktu berubah setelah konfirmasi kapasitas | Penerima revisi serta Petugas Pengiriman |
+
+Marketing mengisi peluang dan tenggatnya; aktivitas tindak lanjut otomatis ditugaskan kepada Penanggung Jawab. Aktivitas dijadwalkan ulang jika tenggat berubah dan dihapus saat peluang Disepakati/Batal. Controller/Pengganti membuka menu CRM, memilih peluang Disepakati, lalu melengkapi produk dan jumlah pada form pesanan. Klien, kebutuhan, alamat, serta perkiraan waktu diteruskan. Hubungan pesanan tersimpan setelah form disimpan; membuka form lalu membatalkannya tidak membuat pesanan.
 
 ## Pemetaan layar Milestone 4 ke use case
 
@@ -82,4 +109,4 @@ Jika akun Kepala Administrasi juga bertugas mengelola pengguna, berikan hak **Ad
 | Master Data & Akses | UC-01, UC-02, UC-04, UC-14 |
 | Rekap Pencocokan | UC-15 |
 
-UC-08/UC-09 dan kebutuhan FR-08 juga didukung dari tampilan detail pesanan melalui statusbar, tombol proses, chatter, serta catatan konfirmasi. Pemberitahuan yang dibuat modul ini tampil sebagai pesan internal pada chatter pesanan.
+UC-08/UC-09 dan kebutuhan FR-08 juga didukung dari tampilan detail pesanan melalui statusbar, tombol proses, chatter, serta catatan konfirmasi. Rekap mempunyai kolom Ongkos Kirim dan Status Pesanan, filter periode/klien/status, dan ekspor lembar kerja melalui fitur Export bawaan Odoo.

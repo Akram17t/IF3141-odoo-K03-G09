@@ -1,7 +1,7 @@
 {
     "name": "KNR - Pengelolaan Pesanan Institusi",
     "summary": "Pengelolaan pesanan snack box dan catering institusi Kedai Nyonya Rumah",
-    "version": "17.0.1.0.0",
+    "version": "17.0.1.1.0",
     "category": "Operations/Sales",
     "author": "Kelompok 09 - K03 IF3141",
     "license": "LGPL-3",
@@ -12,12 +12,14 @@
         "security/security.xml",
         "security/ir.model.access.csv",
         "data/sequence.xml",
+        "data/activity.xml",
         "views/client_views.xml",
         "views/product_views.xml",
         "views/order_views.xml",
         "views/operation_views.xml",
         "views/crm_views.xml",
         "views/admin_views.xml",
+        "reports/operation_reports.xml",
         "views/menus.xml",
     ],
 }

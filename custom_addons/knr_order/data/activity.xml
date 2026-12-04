@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo noupdate="1">
+    <record id="activity_type_followup" model="mail.activity.type">
+        <field name="name">Tindak Lanjut Peluang KNR</field>
+        <field name="res_model">knr.opportunity</field>
+        <field name="icon">fa-phone</field>
+    </record>
+</odoo>

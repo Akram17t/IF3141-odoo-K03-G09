@@ -18,8 +18,8 @@ access_knr_order_bakery,knr.order bakery,model_knr_order,group_knr_bakery,1,1,0,
 access_knr_order_kitchen,knr.order kitchen,model_knr_order,group_knr_kitchen,1,1,0,0
 access_knr_order_delivery,knr.order delivery,model_knr_order,group_knr_delivery,1,1,0,0
 access_knr_order_marketing,knr.order marketing,model_knr_order,group_knr_marketing,1,0,0,0
-access_knr_line_controller,knr.order.line controller,model_knr_order_line,group_knr_controller,1,1,1,0
-access_knr_line_admin,knr.order.line admin,model_knr_order_line,group_knr_admin,1,1,1,0
+access_knr_line_controller,knr.order.line controller,model_knr_order_line,group_knr_controller,1,1,1,1
+access_knr_line_admin,knr.order.line admin,model_knr_order_line,group_knr_admin,1,0,0,0
 access_knr_line_cake,knr.order.line cake,model_knr_order_line,group_knr_cake,1,0,0,0
 access_knr_line_bakery,knr.order.line bakery,model_knr_order_line,group_knr_bakery,1,0,0,0
 access_knr_line_kitchen,knr.order.line kitchen,model_knr_order_line,group_knr_kitchen,1,0,0,0
@@ -55,3 +55,10 @@ access_knr_product_authorized,knr.product authorized,model_knr_product,group_knr
 access_knr_client_authorized,knr.client authorized,model_knr_client,group_knr_authorized,1,0,0,0
 access_knr_shipping_controller_read,knr.shipping controller read,model_knr_shipping_config,group_knr_controller,1,0,0,0
 access_knr_shipping_authorized_read,knr.shipping authorized read,model_knr_shipping_config,group_knr_authorized,1,0,0,0
+access_knr_client_deputy,knr.client deputy,model_knr_client,group_knr_deputy,1,0,0,0
+access_knr_product_deputy,knr.product deputy,model_knr_product,group_knr_deputy,1,0,0,0
+access_knr_order_deputy,knr.order deputy,model_knr_order,group_knr_deputy,1,1,1,0
+access_knr_line_deputy,knr.order.line deputy,model_knr_order_line,group_knr_deputy,1,1,1,1
+access_knr_capacity_deputy,knr.capacity deputy,model_knr_capacity,group_knr_deputy,1,0,0,0
+access_knr_history_deputy,knr.history deputy,model_knr_order_history,group_knr_deputy,1,0,0,0
+access_knr_opportunity_deputy,knr.opportunity deputy,model_knr_opportunity,group_knr_deputy,1,0,0,0

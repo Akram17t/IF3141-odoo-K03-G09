@@ -38,7 +38,7 @@
                         name="action_reset_capacity"
                         type="object"
                         string="Minta Konfirmasi Ulang"
-                        groups="knr_order.group_knr_controller"
+                        groups="knr_order.group_knr_controller,knr_order.group_knr_deputy"
                         invisible="state != 'received'"
                     />
 
@@ -73,7 +73,7 @@
                         name="action_cancel_order"
                         type="object"
                         string="Batalkan Pesanan"
-                        groups="knr_order.group_knr_controller"
+                        groups="knr_order.group_knr_controller,knr_order.group_knr_deputy"
                         invisible="state in ('done', 'cancel')"
                         confirm="Batalkan pesanan ini?"
                     />
@@ -82,13 +82,14 @@
                         name="action_copy_order"
                         type="object"
                         string="Salin Pesanan"
-                        groups="knr_order.group_knr_controller"
+                        groups="knr_order.group_knr_controller,knr_order.group_knr_deputy"
                         invisible="state == 'cancel'"
                     />
 
                     <field
                         name="state"
                         widget="statusbar"
+                        readonly="1"
                         statusbar_visible="received,capacity,produced,sent,done"
                     />
                 </header>
@@ -128,7 +129,8 @@
                                 name="distance_km"
                                 readonly="state in ('done', 'cancel')"
                             />
-                            <field name="temporary_form_no"/>
+                            <field name="temporary_form_no" readonly="state in ('done', 'cancel')"/>
+                            <field name="opportunity_id" groups="knr_order.group_knr_controller,knr_order.group_knr_deputy,knr_order.group_knr_deputy,knr_order.group_knr_marketing"/>
                         </group>
                     </group>
 
@@ -165,16 +167,19 @@
                             <group>
                                 <field
                                     name="manual_shipping"
+                                    readonly="state in ('done', 'cancel')"
                                     groups="knr_order.group_knr_admin,knr_order.group_knr_authorized"
                                 />
 
                                 <field
                                     name="manual_shipping_amount"
+                                    readonly="state in ('done', 'cancel')"
                                     groups="knr_order.group_knr_admin,knr_order.group_knr_authorized"
                                 />
 
                                 <field
                                     name="manual_shipping_reason"
+                                    readonly="state in ('done', 'cancel')"
                                     groups="knr_order.group_knr_admin,knr_order.group_knr_authorized"
                                 />
 
@@ -184,6 +189,7 @@
 
                             <button
                                 name="action_set_manual_shipping"
+                                invisible="state in ('done', 'cancel')"
                                 type="object"
                                 string="Catat Penyesuaian Manual"
                                 groups="knr_order.group_knr_admin,knr_order.group_knr_authorized"
@@ -193,14 +199,16 @@
 
                         <!-- CATATAN -->
                         <page string="Catatan">
-                            <field name="special_notes"/>
+                            <field name="special_notes" readonly="state in ('done', 'cancel')"/>
                             <field
                                 name="change_reason"
+                                readonly="state in ('done', 'cancel')"
                                 placeholder="Alasan perubahan rincian"
                             />
                             <field
                                 name="cancellation_reason"
-                                groups="knr_order.group_knr_controller"
+                                readonly="state in ('done', 'cancel')"
+                                groups="knr_order.group_knr_controller,knr_order.group_knr_deputy"
                             />
                         </page>
 
